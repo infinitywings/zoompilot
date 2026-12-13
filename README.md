@@ -1,5 +1,7 @@
 # zoompilot
 
+**Sonata branch** · [Optional drive backups and hotspot management](openpilot/sunnypilot/system/sonata/README.md) are disabled by default. This branch is based on the prebuilt release at `61b238d`. The upstream installation instructions below select the upstream release.
+
 A Mazda-optimized fork of [sunnypilot](https://github.com/sunnypilot/sunnypilot) for the CX-5 and CX-9. My goal is to enable the best steering possible and support all sunnypilot features on the 2022-2025 CX-5, staying within openpilot's safety guidelines.
 
 This is what I run on my own 2022 CX-5 every day. There's a nicer tour of all of this at [zoompilot.ai](https://zoompilot.ai).

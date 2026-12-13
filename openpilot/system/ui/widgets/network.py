@@ -112,6 +112,8 @@ class NetworkUI(Widget):
 class AdvancedNetworkSettings(Widget):
   def __init__(self, wifi_manager: WifiManager):
     # AdvancedNetworkSettings needs the full openpilot environment, standalone apps just use WifiManagerUI
+    from openpilot.common.hardware import PC
+    from openpilot.sunnypilot.system import sonata
     from openpilot.common.params import Params
     from openpilot.selfdrive.ui.ui_state import ui_state
     from openpilot.selfdrive.ui.lib.prime_state import PrimeType
@@ -163,6 +165,22 @@ class AdvancedNetworkSettings(Widget):
       wifi_metered_btn,
       button_item(lambda: tr("Hidden Network"), lambda: tr("CONNECT"), callback=self._connect_to_hidden_network),
     ]
+
+    if not PC and sonata.installed():
+      def service_item(service, title, description):
+        action = ToggleAction(initial_state=sonata.enabled(service), enabled=lambda: not ui_state.started)
+
+        def toggle():
+          action.set_state(sonata.set_enabled(service, action.get_state()))
+
+        return ListItem(title, description=description, action_item=action, callback=toggle)
+
+      items.extend([
+        service_item("backup", lambda: tr("Sonata Drive Backup"),
+                     lambda: tr("Small files may use cellular data. Full backups use home Wi-Fi. Requires local SMB configuration and no legacy backup hook.")),
+        service_item("hotspot", lambda: tr("Turn Off Tethering After a Drive"),
+                     lambda: tr("Turn off the hotspot once, two minutes after going offroad. Disable the legacy backup hook first.")),
+      ])
 
     self._scroller = Scroller(items, line_separator=True, spacing=0)
 

@@ -1,0 +1,9 @@
+*.env
+*.env.*
+!config.env.example
+*.enabled
+*.log*
+*.lock
+state.json*
+lib/
+realdata/

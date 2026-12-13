@@ -7,8 +7,10 @@ See the LICENSE.md file in the root directory for more details.
 from types import SimpleNamespace
 
 from openpilot.common.test import OpenpilotTestCase
+from openpilot.common.hardware import PC
 from openpilot.system.manager.process import PythonProcess
 from openpilot.system.manager.process_config import always_run, managed_processes
+from openpilot.sunnypilot.system import sonata
 from openpilot.sunnypilot.system.manager.processes import AudioProcess, RestartingPythonProcess
 
 
@@ -91,6 +93,18 @@ class TestRestartingProcess(OpenpilotTestCase):
   def test_audio_processes_wait_for_the_sound_card(self):
     for name in ("micd", "soundd"):
       assert isinstance(managed_processes[name], AudioProcess), name
+
+  def test_optional_sonata_services_follow_independent_switches(self):
+    monkeypatch = self._fixture("monkeypatch")
+    for selected in (None, "backup", "hotspot"):
+      monkeypatch.setattr(sonata, "enabled", lambda name, selection=selected: name == selection)
+      for name in ("backup", "hotspot"):
+        process = managed_processes[f"sonata_{name}"]
+        assert isinstance(process, RestartingPythonProcess)
+        assert process.enabled == (not PC)
+        assert process.module == f"openpilot.sunnypilot.system.sonata.{name}"
+        for started in (True, False):
+          assert process.should_run(started, None, None) == (selected == name)
 
   def test_no_card_blocks_engagement(self):
     p = FakeAudio("fake", "openpilot.fake", always_run)
