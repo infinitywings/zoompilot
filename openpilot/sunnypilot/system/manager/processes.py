@@ -116,7 +116,7 @@ def extend_procs(procs: list[ManagerProcess]) -> list[ManagerProcess]:
   at = next((i + 1 for i, p in enumerate(procs) if p.name == "models_manager"), len(procs))
   procs.insert(at, jetlinkd)
 
-  # Both services observe the onroad -> offroad transition themselves.
+  # Optional services run independently of the onroad -> offroad transition.
   for service in sonata.SERVICES:
     procs.append(RestartingPythonProcess(f"sonata_{service}", f"{sonata.__name__}.{service}",
                                          lambda started, params, CP, name=service: sonata.enabled(name), enabled=not PC))

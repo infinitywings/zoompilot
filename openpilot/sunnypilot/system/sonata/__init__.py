@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path("/data/comma-backup")
 OFFROAD = Path("/data/params/d/IsOffroad")
 CONTINUE = Path("/data/continue.sh")
-SERVICES = ("backup", "hotspot")
+SERVICES = ("backup", "hotspot", "bridge")
 
 
 def installed() -> bool:
@@ -41,7 +41,7 @@ def enabled(service: str) -> bool:
 
 def set_enabled(service: str, value: bool) -> bool:
   """Return the persisted selection even when the requested change fails."""
-  if service not in SERVICES:
+  if service not in ("backup", "hotspot"):
     raise ValueError(service)
   marker = ROOT / f"{service}.enabled"
   try:

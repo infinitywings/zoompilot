@@ -1,6 +1,6 @@
 # Sonata device services
 
-This branch adds two optional workers to the ZoomPilot manager. Both start disabled. Vehicle control, JetLink, the default route and Tailscale startup are unchanged. The services have local tests. Device startup, transfers to a real share and NetworkManager behavior still need verification on the target hardware.
+This branch adds three optional workers to the ZoomPilot manager. All start disabled. Vehicle control, JetLink, the default route and Tailscale startup are unchanged. The services have local tests. Device startup, transfers to a real share and NetworkManager behavior still need verification on the target hardware.
 
 ## Behavior
 
@@ -20,6 +20,10 @@ Use the persistent directory `/data/comma-backup` outside the checkout. Keep it 
 - For an existing installation, retain `smb.env`, `state.json`, `lib/` and the original `comma_backup.py`. Merge `USE_LEGACY_DEFAULTS=1` and `HOME_WIFI` into the private `config.env`. The reader extracts only the old literal `CONFIG` dictionary without executing the script. Local overrides win.
 - For a new installation, copy [config.env.example](config.env.example) to the private directory as `config.env` and set the values for this installation. Use the exact NetworkManager home connection name for `HOME_WIFI`. The LAN server must be directly reachable on that Wi-Fi interface. The optional remote IPv4 address is accepted only via `tailscale0` for small files. Set `ONROAD_FILES=` to disable driving uploads.
 - The private `smb.env` contains `SMB_USER` and `SMB_PASS`, one literal key=value per line, mode 0600. Never commit credentials, recordings or network details. The backup worker can reuse the bundled SMB library in `lib/`. [requirements.txt](requirements.txt) records the optional package versions. The hotspot worker uses the existing noninteractive NetworkManager permissions and has no SMB dependency.
+
+## Optional Mac connection
+
+`sonata_bridge` serves a paired Mac on an existing IPv4 network. It runs separately from both backup workers and does not require SMB. It has no UI toggle and never configures a USB gadget. See the [protocol, permissions and test notes](link.md). Normal backup and hotspot operation requires no bridge.
 
 ## Migration and rollback
 

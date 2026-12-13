@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from openpilot.sunnypilot.system import sonata
-from openpilot.sunnypilot.system.sonata import config, network, worker
+from openpilot.sunnypilot.system.sonata import config, lease, network, worker
 
 REALDATA = Path("/data/media/0/realdata")
 SEGMENT = re.compile(r"[0-9a-f]{8}--[0-9a-f]{10}--[0-9]+")
@@ -150,7 +150,7 @@ def upload(smb, src: Path, dest: str, port: int, check: Callable[[], None]) -> i
 
 def transfer(cfg: config.Config, parked: bool, host: str, todo: list[Segment], state: dict) -> None:
   def check():
-    if not sonata.enabled("backup") or sonata.offroad() is not parked or not network.allowed(cfg, host, parked):
+    if not sonata.enabled("backup") or sonata.offroad() is not parked or (parked and lease.remaining()) or not network.allowed(cfg, host, parked):
       raise InterruptedError("Mode or network changed")
 
   username, password = config.credentials()
@@ -194,7 +194,7 @@ class Backup:
     if parked is True:
       if self.since is None:
         self.since = now
-      if now - self.since < SETTLE:
+      if now - self.since < SETTLE or lease.remaining():
         return
     else:
       self.since = None

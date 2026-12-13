@@ -96,9 +96,9 @@ class TestRestartingProcess(OpenpilotTestCase):
 
   def test_optional_sonata_services_follow_independent_switches(self):
     monkeypatch = self._fixture("monkeypatch")
-    for selected in (None, "backup", "hotspot"):
+    for selected in (None, "backup", "hotspot", "bridge"):
       monkeypatch.setattr(sonata, "enabled", lambda name, selection=selected: name == selection)
-      for name in ("backup", "hotspot"):
+      for name in ("backup", "hotspot", "bridge"):
         process = managed_processes[f"sonata_{name}"]
         assert isinstance(process, RestartingPythonProcess)
         assert process.enabled == (not PC)
