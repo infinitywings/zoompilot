@@ -11,6 +11,7 @@ import ssl
 import time
 
 from openpilot.sunnypilot.system import sonata
+from openpilot.sunnypilot.system.sonata import cable
 from openpilot.sunnypilot.system.sonata.telemetry import Source
 
 PORT = 43871
@@ -50,7 +51,7 @@ def dispatch(source, op: str):
   raise PermissionError
 
 
-async def session(reader, writer, source):
+async def session(reader, writer, source, device=None):
   # One fresh challenge per operation. An expired, reordered or repeated request
   # closes this session before the operation is dispatched.
   seq = 0
@@ -78,6 +79,8 @@ async def session(reader, writer, source):
     next_read = time.monotonic() + 0.2
     if not sonata.enabled("bridge") or time.monotonic() - issued >= TTL:
       return
+    if device and device != cable.binding():
+      return
     try:
       reply = {"ok": True, "data": dispatch(source, req["op"])}
     except PermissionError:
@@ -90,12 +93,17 @@ async def serve(host, port, ctx, source, ready=None):
   # A read-only dashboard and a foreground command can coexist. All cereal
   # reads stay on the event loop's thread. No worker runs inside modeld.
   slots = asyncio.Semaphore(3)
+  device = cable.binding() if host == cable.HOST else None
+  if host == cable.HOST and not device:
+    raise OSError("USB network offline")
 
   async def on_connect(reader, writer):
     try:
+      if device and (device != cable.binding() or not cable.valid_peer(writer.get_extra_info("peername")[0])):
+        return
       if not slots.locked():
         async with slots:
-          await session(reader, writer, source)
+          await session(reader, writer, source, device)
     except (OSError, ValueError, RecursionError):
       pass
     finally:
@@ -105,7 +113,10 @@ async def serve(host, port, ctx, source, ready=None):
   async with server:
     # The manager owns the service lifetime. An embedded caller can supply a
     # bounded lifetime and discover an ephemeral port without probing for it.
-    if ready is None:
+    if device and ready is None:
+      while sonata.enabled("bridge") and device == cable.binding():  # noqa: ASYNC110 - external sysfs and file signals
+        await asyncio.sleep(1)
+    elif ready is None:
       await server.serve_forever()
     else:
       await ready(server.sockets[0].getsockname()[1])

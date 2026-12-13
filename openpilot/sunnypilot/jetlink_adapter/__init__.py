@@ -117,6 +117,16 @@ def _adapter_class():
     # MADS's state rides on carControlSP
     IN_CONTROL_SERVICES = ('carState', 'carControl', 'carControlSP')
 
+    @classmethod
+    def owner_config(cls):
+      from dataclasses import replace
+
+      from openpilot.sunnypilot.system import sonata
+      config = super().owner_config()
+      if sonata.enabled("usb-network"):
+        return replace(config, env={**config.env, "JETLINK_USB_NETWORK": "1"})
+      return config
+
     def chestnut_present(self) -> bool:
       # modeld's own test, the one it runs the big model on: a chestnut whose
       # firmware names itself. The owner's port walk is wider (CHESTNUT_IDS,

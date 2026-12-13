@@ -375,20 +375,35 @@ def wait_for_host(timeout: float, bounce=None, should_stop=None, report=None, mo
     time.sleep(HOST_POLL)
 
 
-def setup_gadget(ios: bool) -> bool:
+def setup_gadget(ios: bool, *, usb_network: bool = False) -> bool:
   """Create the gadget, for USB or iOS: there is none yet, or the setting
   moved between the two. The script records "ok" or the reason itself, in
   GADGET_STATUS, so a failure here reaches the offroad alert. Off AGNOS
   there is nothing to create it with, and this is a False."""
-  if not root.run('gadget', *(['--ios'] if ios else [])):
+  if ios and usb_network:
+    raise ValueError('conflicting inference transports')
+  flags = ['--ios'] if ios else ['--usb-network'] if usb_network else []
+  if not root.run('gadget', *flags):
     return False
-  log.warning("jetlink: gadget set up for %s", 'iOS' if ios else 'USB')
-  return link_configured()
+  log.warning("jetlink: gadget set up for %s", 'iOS' if ios else 'USB + NCM' if usb_network else 'USB')
+  return link_configured() and (not usb_network or usb_network_profile() is True)
+
+
+def usb_network_profile() -> bool | None:
+  """Read back the applied descriptor, never deduce the transport from the requested setting."""
+  revision = read(GADGET_PATH / 'bcdDevice')
+  config = GADGET_PATH / 'configs' / 'c.1'
+  ncm = os.path.lexists(config / NET_FUNCTION)
+  if revision == '0x0102':
+    return True if ncm and (config / 'ffs.jetlink').is_symlink() else None
+  if revision == '0x0101' and ncm or revision in ('', '0x0100') and not ncm:
+    return False
+  return None
 
 
 def built_for_ios() -> bool:
-  """Does the gadget carry the network function, as jetlink-root.sh gadget --ios builds it?"""
-  return os.path.lexists(GADGET_PATH / 'configs' / 'c.1' / NET_FUNCTION)
+  """Only the phone profile uses NCM for inference."""
+  return os.path.lexists(GADGET_PATH / 'configs' / 'c.1' / NET_FUNCTION) and read(GADGET_PATH / 'bcdDevice') != '0x0102'
 
 
 def net_up() -> bool:

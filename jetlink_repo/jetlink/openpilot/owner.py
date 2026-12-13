@@ -44,7 +44,9 @@ def worker(config: OwnerConfig) -> list[str]:
 def main(config: OwnerConfig) -> None:
   """Hold the gadget until manager stops this process (SIGINT, or SIGTERM)."""
   gadget.set_logger(comma_owner.logger(config.log_file))
-  owner = comma_owner.Owner(worker(config), cwd=str(config.cwd), env=dict(config.env),
+  env = dict(config.env)
+  usb_network = env.pop('JETLINK_USB_NETWORK', '') == '1'
+  owner = comma_owner.Owner(worker(config), cwd=str(config.cwd), env=env, usb_network=usb_network,
                             settings=Settings(FileParams(config.params_dir), config.keys),
                             chestnut_ids=config.chestnut_ids)
   signal.signal(signal.SIGTERM, owner.request_stop)

@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path("/data/comma-backup")
 OFFROAD = Path("/data/params/d/IsOffroad")
 CONTINUE = Path("/data/continue.sh")
-SERVICES = ("backup", "hotspot", "bridge")
+SERVICES = ("backup", "hotspot", "bridge", "video")
 
 
 def installed() -> bool:

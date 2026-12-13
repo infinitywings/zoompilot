@@ -51,7 +51,7 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from jetlink.comma import gadget, lending, port, root
+from jetlink.comma import gadget, lending, port, root, usbnet
 
 POLL = 0.5
 # how long the gadget is held after the last thing that wanted it. The server
@@ -162,7 +162,7 @@ def forget_start(started: float) -> None:
 
 class Owner:
   def __init__(self, worker: Sequence[str], cwd: str | None = None, env: Mapping[str, str] | None = None, *,
-               settings, chestnut_ids):
+               settings, chestnut_ids, usb_network: bool = False):
     # the provisioning run: its argv, its working directory, and what it gets
     # over this process's environment
     self.worker_argv = list(worker)
@@ -171,6 +171,12 @@ class Owner:
     # mode(), offroad() and marks(): the link setting, whether the car is
     # parked, and when the pick and the built model last changed
     self.settings = settings
+    self.usb_network = usb_network
+    self.network_fallback = False
+    self.built_network = False
+    self.failed_network = False
+    self.network = usbnet.Network()
+    self.profile_unknown = False
     self.transport = None
     self.stop = False
     self.dormant = False
@@ -243,6 +249,7 @@ class Owner:
     transport, self.transport = self.transport, None
     # the phone's network interface goes with the gadget, and its dial with it
     self.cable.close()
+    self.network.reset()
     self.net_ready = False
     self.publish()
     if transport is not None:
@@ -288,6 +295,7 @@ class Owner:
       return False
     finally:
       # the unbind took usb0 with it; the rebind made a bare one
+      self.network.reset()
       self.net_ready = False
       self.next_net_attempt = 0.0
 
@@ -303,6 +311,7 @@ class Owner:
       from jetlink.transport.ffs import FfsTransport
       self.transport = FfsTransport(str(gadget.FFS_MOUNT), gadget=str(gadget.GADGET_PATH))
       gadget.log.warning("jetlink: gadget presented, waiting for a jetson")
+      self.network.reset()
       self.net_ready = False
       self.next_net_attempt = 0.0
       self.ep0_busy = False
@@ -343,15 +352,26 @@ class Owner:
     mode's: a half-built iOS gadget never delays the way back to USB, and a
     controller another gadget holds is tried again in seconds."""
     now = time.monotonic()
-    if now < self.next_gadget_attempt and ios == self.failed_ios:
+    network = self.usb_network and not self.network_fallback and not ios and self.settings.confirmed_offroad()
+    if now < self.next_gadget_attempt and (ios, network) == (self.failed_ios, self.failed_network):
       return False
-    if not gadget.setup_gadget(ios):
+    ok = gadget.setup_gadget(False, usb_network=True) if network else gadget.setup_gadget(ios)
+    if not ok and network and self.settings.confirmed_offroad() and not self.lender.lent and not gadget.bound_udc() and not gadget.other_gadget():
+      # A missing NCM function must not leave the model link half configured.
+      # Retry the original topology once, never on a DHCP or client failure.
+      gadget.log.warning("jetlink: optional NCM unavailable, staying on native USB until the next owner")
+      self.network_fallback = True
+      network = False
+      ok = gadget.setup_gadget(False)
+    if not ok:
       self.failed_ios = ios
+      self.failed_network = network
       held = gadget.other_gadget() is not None
       self.next_gadget_attempt = now + (GADGET_HELD_RETRY if held else GADGET_SETUP_BACKOFF)
       return False
     self.failed_ios = None
     self.built_ios = ios
+    self.built_network = network
     self.publish()
     return True
 
@@ -557,6 +577,8 @@ class Owner:
       # them together, or why a crash loop's backoff is holding this start
       'error': self.backing_off or gadget.gadget_error(),
       'net': gadget.net_status(),
+      'usb_network': {'requested': self.usb_network, 'applied': self.built_network, 'profile_unknown': self.profile_unknown, 'fallback': self.network_fallback,
+                      'ready': self.built_network and configured and self.network.ready, 'attempts': self.network.attempts},
       'dormant': self.dormant,
       'udc': state,
       'speed': gadget.usb_speed() if configured else None,
@@ -757,7 +779,8 @@ class Owner:
       return
     self.attached = gadget.host_attached()
     self.watch_the_port()
-    self.ensure_steered(offroad)
+    if not self.built_network:
+      self.ensure_steered(offroad)
 
     # before the worker gate: hardwared waits 25 s for this and a build in
     # flight takes minutes, so a shutdown request cannot queue behind one
@@ -839,6 +862,10 @@ class Owner:
       self.dialed = False
       self.publish()
     self.configured = self.attached
+    if self.built_network:
+      # Independent of the borrower. No phone listener, network inference or RPS tuning.
+      self.net_ready = self.network.poll(self.transport is not None and self.configured)
+      return
     if not self.built_ios:
       return
     self.ensure_net()
@@ -878,8 +905,28 @@ class Owner:
     What is built is learned once, onroad too: an iOS gadget taken for USB
     would lend a phone the endpoint files."""
     if self.built_ios is None:
-      self.built_ios = gadget.built_for_ios() if gadget.link_configured() else ios
+      configured = gadget.link_configured()
+      profile = gadget.usb_network_profile() if configured else False
+      self.profile_unknown = profile is None
+      if self.profile_unknown:
+        return True
+      self.built_network = bool(profile)
+      self.built_ios = gadget.built_for_ios() if configured else ios
       self.publish()
+    # Only add or remove management NCM while demonstrably parked and idle.
+    # Leave an existing native loan untouched, including one inherited after a crash.
+    network = self.usb_network and not self.network_fallback and not ios
+    if self.built_network != network or (self.failed_ios is not None and self.failed_network != network):
+      if not offroad or not self.settings.confirmed_offroad() or self.lender.lent or self.worker_running() or self.network.busy:
+        return False
+      if self.transport is None and gadget.bound_udc():
+        return False
+      if (ios, network) == (self.failed_ios, self.failed_network) and time.monotonic() < self.next_gadget_attempt:
+        return True
+      self.close_link()
+      self.dialed = False
+      self.build(ios)
+      return True
     # a failed build of the other mode left the gadget half built: build the
     # set mode again. A failure of the set mode itself is build()'s to retry
     half_built = self.failed_ios is not None and self.failed_ios != ios

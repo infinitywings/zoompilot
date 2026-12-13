@@ -8,7 +8,8 @@
 #
 #   sudo jetlink/comma/jetlink-root.sh gadget            # the gadget for a Jetson or a Mac
 #   sudo jetlink/comma/jetlink-root.sh gadget --ios      # the gadget for an iPhone
-#   sudo jetlink/comma/jetlink-root.sh net               # after a bind, iOS only: address, DHCP
+#   sudo jetlink/comma/jetlink-root.sh gadget --usb-network  # native USB plus an independent NCM interface
+#   sudo jetlink/comma/jetlink-root.sh net               # after a bind: address and local-only DHCP
 #   sudo jetlink/comma/jetlink-root.sh rps               # the cable's receive work onto core 6, read back
 #   sudo jetlink/comma/jetlink-root.sh check             # what is there now
 #   sudo jetlink/comma/jetlink-root.sh teardown
@@ -28,8 +29,9 @@
 #
 # gadget: the USB gadget, chosen by the comma's Jetlink setting. The
 # comma is the USB device and the host runs the model; docs/transport.md says
-# why. For a Jetson or a Mac (USB), the FunctionFS vendor interface alone. For
-# an iPhone (iOS, with --ios), a composite: the vendor interface first, so it
+# why. The default is the FunctionFS vendor interface alone. With --usb-network
+# the Mac keeps that interface for inference and gets NCM for local traffic.
+# An iPhone (--ios) also gets a composite: the vendor interface first, so it
 # stays interface 0, and a CDC-NCM network interface after it, since an iPhone
 # app can only use the network: the phone gets 192.168.60.x by DHCP from the
 # dnsmasq this script starts on the gadget's netdev, and dials the comma at
@@ -152,7 +154,7 @@ PROC_SYS=${JETLINK_PROC_SYS:-/proc/sys}
 SYSCTL_PREV=${JETLINK_SYSCTL_PREV:-/dev/shm/jetlink-sysctl-prev}
 
 usage() {
-  echo "usage: $0 gadget [--ios] | net | rps | check | teardown | port hold|off|device|reset|source|sink | udc apply|restore|start|stop | vm apply|restore | draw off|on | boot SETTING" >&2
+  echo "usage: $0 gadget [--ios|--usb-network] | net [--usb-network IFINDEX] | rps | check | teardown | port hold|off|device|reset|source|sink | udc apply|restore | draw off|on | boot SETTING" >&2
   exit 2
 }
 
@@ -171,7 +173,7 @@ fail() {
   exit 1
 }
 
-# -- the gadget's network, iOS only -------------------------------------------
+# -- the gadget's network -----------------------------------------------------
 
 net_present() {
   [[ -d "$GADGET/functions/$NET_FN" ]]
@@ -233,14 +235,28 @@ untrack() {
 # The comma's end of the cable network. Idempotent, and never fatal. The owner
 # runs it through net once it has bound the UDC and the interface has appeared.
 net_up() {
-  local dev why
+  local dev why index=${1:-} routes
   if ! dev=$(net_ifname); then
     net_status "error: no netdev yet; it appears when the owner binds the UDC (then run net)"
     echo "$NET_FN present, its netdev not yet created (appears at bind); run net after binding" >&2
     return 0
   fi
-  # NetworkManager manages every device on AGNOS and would DHCP on it itself
-  nmcli dev set "$dev" managed no >/dev/null 2>&1 || true
+  if [[ -n "$index" ]]; then
+    native_binding "$dev" "$index" || return 1
+    # Never install a competing connected route. Leave unrelated routes alone.
+    routes=$(ip -4 route show table main root "192.168.60.0/24" && ip -4 route show table main match "$COMMA_ADDR/32") || return 1
+    if ! awk -v iface="$dev" '$1 != "default" && $1 != "0.0.0.0/0" {
+        for(i=1;i<NF;i++) if ($i=="dev" && $(i+1)==iface) next
+        exit 1
+      }' <<<"$routes"; then
+      net_status "error: USB subnet already in use"
+      return 1
+    fi
+    nmcli --wait 2 dev set "$dev" managed no >/dev/null 2>&1 || return 1
+    native_binding "$dev" "$index" || return 1
+  else
+    nmcli dev set "$dev" managed no >/dev/null 2>&1 || true
+  fi
   if ! ip addr replace "$COMMA_ADDR/$COMMA_PREFIX" dev "$dev" 2>/dev/null; then
     why="could not set $COMMA_ADDR/$COMMA_PREFIX on $dev"
     net_status "error: $why"; echo "jetlink: $why" >&2
@@ -252,8 +268,12 @@ net_up() {
     return 0
   fi
   # parked big cores read back 00 here; the owner steers again onroad
-  steer "$dev" 2>/dev/null || true
-  untrack "$dev"
+  if [[ -z "$index" ]]; then
+    steer "$dev" 2>/dev/null || true
+    untrack "$dev"
+  else
+    native_binding "$dev" "$index" || return 1
+  fi
   # DHCP for the phone, and only that: no router (option 3) and no DNS (option 6),
   # so the phone keeps its default route over Wi-Fi. No DNS service (--port=0).
   # dnsmasq binds the interface by name, so a netdev that came back under a new
@@ -274,6 +294,7 @@ net_up() {
     fi
     echo "$dev" > "$DNSMASQ_IF"
   fi
+  if [[ -n "$index" ]]; then native_binding "$dev" "$index" || return 1; fi
   net_status "ok $COMMA_ADDR $dev"
   echo "$dev (ncm) at $COMMA_ADDR/$COMMA_PREFIX, DHCP $DHCP_RANGE"
   return 0
@@ -305,10 +326,11 @@ net_remove() {
 # -- subcommands ----------------------------------------------------------------
 
 cmd_gadget() {
-  local ios=0 udcs other owner bound serial uid gid
+  local composite=0 revision=0x0100 udcs other owner bound serial uid gid
   case "${1:-}" in
     "") ;;
-    --ios) ios=1 ;;
+    --ios) composite=1; revision=0x0101 ;;
+    --usb-network) composite=1; revision=0x0102 ;;
     *) usage ;;
   esac
   [[ $EUID -eq 0 ]] || fail "jetlink-root.sh gadget must run as root"
@@ -351,10 +373,10 @@ cmd_gadget() {
   echo "$VID"   > idVendor
   echo "$PID"   > idProduct
   echo 0x0320   > bcdUSB            # 3.2: advertise SuperSpeed
-  if [[ $ios -eq 1 ]]; then
+  if [[ $composite -eq 1 ]]; then
     # its own bcdDevice, so hosts that cache descriptors by VID/PID/bcdDevice
     # (macOS, Windows) fetch the composite ones rather than the plain gadget's
-    echo 0x0101 > bcdDevice
+    echo "$revision" > bcdDevice
     # Miscellaneous / Common Class / IAD: the composite device class, which tells
     # a host to bind a driver per interface association (the vendor interface
     # for jetlink, CDC-NCM for the network) rather than one for the whole device
@@ -396,11 +418,11 @@ cmd_gadget() {
     ln -s "$GADGET/functions/ffs.$FFS_NAME" "configs/c.1/ffs.$FFS_NAME" ||
     fail "could not link ffs.$FFS_NAME into configs/c.1"
 
-  # The network interface, for an iPhone only. A USB gadget left with one from an
+  # Optional network function. A plain USB gadget left with one from an
   # iOS boot loses it here: unlinking it force-unbinds the UDC, which is why the
   # owner switches only while parked. The 4.9 kernel picks the interface's MAC
   # addresses itself and refuses them from configfs; DHCP makes that harmless.
-  if [[ $ios -eq 0 ]]; then
+  if [[ $composite -eq 0 ]]; then
     if net_present; then net_remove; fi
   else
     mkdir -p "functions/$NET_FN" || fail "could not create the $NET_FN gadget function"
@@ -429,7 +451,7 @@ cmd_gadget() {
   status ok
   echo "gadget ready at $GADGET"
   echo "functionfs mounted at $FFS_MOUNT"
-  if [[ $ios -eq 1 ]]; then
+  if [[ $composite -eq 1 ]]; then
     echo "network function: $NET_FN (after ffs.$FFS_NAME in configs/c.1)"
     # its netdev appears at the owner's bind, and net sets it up then
     rm -f "$NET_STATUS_FILE" 2>/dev/null || true
@@ -440,10 +462,22 @@ cmd_gadget() {
   echo "the owner writes the descriptors and binds the UDC"
 }
 
+native_binding() {
+  [[ $2 =~ ^[1-9][0-9]*$ && "$(net_ifname)" == "$1" &&
+     "$(cat "$SYS_NET/$1/ifindex")" == "$2" && "$(cat "$GADGET/bcdDevice")" == 0x0102 &&
+     -L "$GADGET/configs/c.1/$NET_FN" && -n "$(cat "$GADGET/UDC")" ]]
+}
+
 cmd_net() {
   [[ $EUID -eq 0 ]] || fail "jetlink-root.sh net must run as root"
   [[ -d "$GADGET" ]] || { net_status "error: no gadget"; fail "no gadget at $GADGET; run gadget first"; }
-  net_up
+  if [[ $# == 0 ]]; then
+    net_up
+  elif [[ $# == 2 && $1 == --usb-network && $2 =~ ^[1-9][0-9]*$ ]]; then
+    net_up "$2"
+  else
+    usage
+  fi
 }
 
 # Not fail(): that is the gadget's record.
@@ -716,7 +750,7 @@ cmd=${1:-}
 if [[ $# -gt 0 ]]; then shift; fi
 case "$cmd" in
   gadget) cmd_gadget "$@" ;;
-  net) cmd_net ;;
+  net) cmd_net "$@" ;;
   rps) cmd_rps ;;
   check) cmd_check ;;
   teardown) cmd_teardown ;;
