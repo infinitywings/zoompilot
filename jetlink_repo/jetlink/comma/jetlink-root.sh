@@ -310,16 +310,18 @@ net_down() {
   retrack || true
 }
 
-# The network function and its DHCP server, gone: for teardown, and for a USB
-# gadget left with one by an iOS boot. Unlinking it force-unbinds the UDC.
+# Remove the configuration link and DHCP. Do not rmdir functions/ncm.usb0:
+# on the 3X with AGNOS kernel 4.9.103, freeing an instance that carried data
+# hit a kernel BUG in ncm_free_inst and left configfs locked. The detached
+# instance is private to this gadget and can be reused during the same boot.
 net_remove() {
-  local f
+  local f dev
   net_down
+  if dev=$(net_ifname); then
+    ip addr del "$COMMA_ADDR/$COMMA_PREFIX" dev "$dev" 2>/dev/null || true
+  fi
   for f in "$GADGET"/configs/c.1/*."$NET_IF"; do
-    if [[ -L "$f" ]]; then rm -f "$f" 2>/dev/null || true; fi
-  done
-  for f in "$GADGET"/functions/*."$NET_IF"; do
-    if [[ -d "$f" ]]; then rmdir "$f" 2>/dev/null || true; fi
+    if [[ -L "$f" ]]; then rm -f "$f" || fail "could not detach $f"; fi
   done
 }
 
@@ -425,7 +427,7 @@ cmd_gadget() {
   if [[ $composite -eq 0 ]]; then
     if net_present; then net_remove; fi
   else
-    mkdir -p "functions/$NET_FN" || fail "could not create the $NET_FN gadget function"
+    net_present || mkdir -p "functions/$NET_FN" || fail "could not create the $NET_FN gadget function"
     # after ffs, so it takes the next interface numbers
     [[ -L "configs/c.1/$NET_FN" ]] ||
       ln -s "$GADGET/functions/$NET_FN" "configs/c.1/$NET_FN" ||
@@ -506,7 +508,7 @@ cmd_teardown() {
     fi
     rmdir "$GADGET/functions/ffs.$FFS_NAME" 2>/dev/null || true
     rmdir "$GADGET/strings/0x409" 2>/dev/null || true
-    rmdir "$GADGET" 2>/dev/null || true
+    if ! net_present; then rmdir "$GADGET" 2>/dev/null || true; fi
   fi
   # A plain umount can block or segfault on a FunctionFS instance whose owner died
   # with endpoints open; lazy-detach unhooks it now and lets the kernel finish.

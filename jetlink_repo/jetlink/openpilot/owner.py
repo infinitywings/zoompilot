@@ -29,7 +29,7 @@ import sys
 from jetlink.comma import gadget
 from jetlink.comma import owner as comma_owner
 from jetlink.openpilot.interface import OwnerConfig
-from jetlink.openpilot.settings import FileParams, Settings
+from jetlink.openpilot import settings
 
 # the provisioning run's module. Named here and nowhere in the fork: the fork
 # names its adapter, and moving the run is jetlink's business alone
@@ -43,11 +43,20 @@ def worker(config: OwnerConfig) -> list[str]:
 
 def main(config: OwnerConfig) -> None:
   """Hold the gadget until manager stops this process (SIGINT, or SIGTERM)."""
+  # manager may fork this child with the previous USB-only imports after a
+  # parked upgrade. Refresh only this child's stale modules before opening
+  # anything. The parent, its other children and the model are untouched.
+  if not hasattr(gadget, 'usb_network_profile') or not hasattr(settings.Settings, 'confirmed_offroad'):
+    from importlib import import_module, reload
+    reload(gadget)
+    reload(settings)
+    adapter = reload(import_module(config.adapter))
+    config = adapter.owner_config()
   gadget.set_logger(comma_owner.logger(config.log_file))
   env = dict(config.env)
   usb_network = env.pop('JETLINK_USB_NETWORK', '') == '1'
   owner = comma_owner.Owner(worker(config), cwd=str(config.cwd), env=env, usb_network=usb_network,
-                            settings=Settings(FileParams(config.params_dir), config.keys),
+                            settings=settings.Settings(settings.FileParams(config.params_dir), config.keys),
                             chestnut_ids=config.chestnut_ids)
   signal.signal(signal.SIGTERM, owner.request_stop)
   signal.signal(signal.SIGINT, owner.request_stop)

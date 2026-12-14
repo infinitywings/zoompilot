@@ -4,7 +4,9 @@ The optional bridge provides status and a temporary hold on managed offroad uplo
 
 ## Local USB operation
 
-The bundled JetLink changes match [sonata-usb b5b1c33](https://github.com/infinitywings/jetlink/commit/b5b1c3318f3ec65ccfeb8c9f8d1fe424a3655093). Keep the ordinary USB inference setting. The optional CDC-NCM interface shares one physical cable with the native model interface. The owner still manages configuration, binding and sleep. Losing the physical link or stopping that owner can take down both functions. Both services work independently of the Wi-Fi hotspot and require no cloud login, Internet gateway, DNS server or VPN session. Certificate validity requires working clocks.
+The bundled JetLink changes match [sonata-usb 9936084](https://github.com/infinitywings/jetlink/commit/99360844fc90f28574c800be32aec61a7a214735). Keep the ordinary USB inference setting. The optional CDC-NCM interface shares one physical cable with the native model interface. The owner still manages configuration, binding and sleep. Losing the physical link or stopping that owner can take down both functions. Both services work independently of the Wi-Fi hotspot and require no cloud login, Internet gateway, DNS server or VPN session. Certificate validity requires working clocks.
+
+On AGNOS 4.9.103 a previous cleanup hit a kernel error freeing a used NCM instance. Keep the updated root helper for any rollback to native-only USB. It detaches the interface from the configuration without deleting its function directory. Check the active configuration and the host route rather than using the existence of a function directory as proof of networking.
 
 These are separate local options, all disabled on a fresh installation. A change of USB profile can interrupt every function on the cable. Evaluate it with the car parked, a verified recovery copy and a separate maintenance path. The owner reads the USB opt-in at startup. Do not toggle it in motion. To return to the original configuration, stop the optional services, remove their enable markers and the USB opt-in, then use the next parked startup and verify the original profile. Retain any identity files.
 
